@@ -1,0 +1,13 @@
+video,sample_idx,time_sec,car,truck,bus,motorbike,total_vehicles,ambulance_flagged,raw_frame,annotated_frame
+cars_on_highway_5.mp4,0,0.0,6,1,0,0,7,1,frame_000_0s.jpg,frame_000_0s_annotated.jpg
+cars_on_highway_5.mp4,1,5.0,7,2,1,0,10,0,frame_001_5s.jpg,frame_001_5s_annotated.jpg
+cars_on_highway_5.mp4,2,10.0,6,2,3,0,11,0,frame_002_10s.jpg,frame_002_10s_annotated.jpg
+cars_on_highway_5.mp4,3,15.0,11,0,1,0,12,0,frame_003_15s.jpg,frame_003_15s_annotated.jpg
+cars_on_highway_5.mp4,4,20.0,7,1,2,0,10,0,frame_004_20s.jpg,frame_004_20s_annotated.jpg
+cars_on_highway_5.mp4,5,25.0,7,2,0,0,9,0,frame_005_25s.jpg,frame_005_25s_annotated.jpg
+cars_on_highway_5.mp4,6,30.0,9,0,1,0,10,0,frame_006_30s.jpg,frame_006_30s_annotated.jpg
+cars_on_highway_5.mp4,7,35.0,7,0,1,0,8,0,frame_007_35s.jpg,frame_007_35s_annotated.jpg
+cars_on_highway_5.mp4,8,40.0,9,0,1,0,10,0,frame_008_40s.jpg,frame_008_40s_annotated.jpg
+cars_on_highway_5.mp4,9,45.0,8,1,1,0,10,1,frame_009_45s.jpg,frame_009_45s_annotated.jpg
+cars_on_highway_5.mp4,10,50.0,9,0,2,0,11,0,frame_010_50s.jpg,frame_010_50s_annotated.jpg
+cars_on_highway_5.mp4,11,55.0,11,0,2,0,13,1,frame_011_55s.jpg,frame_011_55s_annotated.jpg

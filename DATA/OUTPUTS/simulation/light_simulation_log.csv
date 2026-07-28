@@ -1,0 +1,5 @@
+time_sec,lane1_count,lane2_count,lane3_count,lane4_count,axis_a_count,axis_b_count,axis_a_smoothed,axis_b_smoothed,active_axis,elapsed_green,target_green,in_preemption,event,ambulance_a,ambulance_b
+5.0,9,18,21,7,27,28,27.0,28.0,A,5.0,27.0,False,hold,False,True
+10.0,5,20,22,10,25,32,26.0,30.0,A,10.0,20.0,False,hold,False,False
+15.0,4,21,20,11,25,31,25.0,31.5,A,15.0,20.0,False,hold,False,False
+20.0,4,24,17,12,28,29,26.5,30.0,B,0.0,20.0,False,switch,False,False

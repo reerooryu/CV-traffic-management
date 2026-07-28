@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Adaptive Traffic Light System</title>
+<link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="app-header">
+    <h1>Adaptive Traffic Light System</h1>
+    <nav class="tabs">
+      <button class="tab-button active" data-tab="tab-our-model">Our Model</button>
+      <button class="tab-button" data-tab="tab-simulation">Simulation</button>
+    </nav>
+  </header>
+
+  <main>
+    <section id="tab-our-model" class="tab-panel active">
+      <p class="section-note">
+        Live view of the real YOLO-based counter and controller, running on your uploaded videos.
+      </p>
+      <div class="live-frame-wrap">
+        <img id="live-stream" src="/stream.mjpg" alt="Live dashboard stream"
+             onerror="this.replaceWith(Object.assign(document.createElement('div'), {className:'stream-fallback', textContent:'Live stream not available. Start it with: python adaptive_traffic.py webapp'}))" />
+      </div>
+    </section>
+
+    <section id="tab-simulation" class="tab-panel">
+      <p class="section-note">
+        Theoretical 4-way intersection: identical random car arrivals fed to both controllers
+        (seed <span id="seed-display">-</span>) for a fair side-by-side comparison.
+      </p>
+      <p id="calibration-note" class="calibration-note">Loading calibration...</p>
+
+      <div class="sim-grid">
+        <div class="sim-panel">
+          <h2>Fixed Timer</h2>
+          <canvas id="canvas-fixed" width="420" height="420"></canvas>
+          <table class="metrics-table">
+            <tr><td>Avg wait</td><td id="fixed-avgwait">0.0s</td></tr>
+            <tr><td>Cars cleared</td><td id="fixed-cleared">0</td></tr>
+            <tr><td>Currently queued</td><td id="fixed-queued">0</td></tr>
+            <tr><td>Light switches</td><td id="fixed-switches">0</td></tr>
+            <tr><td>Total idle time</td><td id="fixed-idle">0.0s</td></tr>
+          </table>
+        </div>
+
+        <div class="sim-panel">
+          <h2>Adaptive</h2>
+          <canvas id="canvas-adaptive" width="420" height="420"></canvas>
+          <table class="metrics-table">
+            <tr><td>Avg wait</td><td id="adaptive-avgwait">0.0s</td></tr>
+            <tr><td>Cars cleared</td><td id="adaptive-cleared">0</td></tr>
+            <tr><td>Currently queued</td><td id="adaptive-queued">0</td></tr>
+            <tr><td>Light switches</td><td id="adaptive-switches">0</td></tr>
+            <tr><td>Total idle time</td><td id="adaptive-idle">0.0s</td></tr>
+          </table>
+        </div>
+      </div>
+
+      <div class="comparison-bar">
+        <span id="comparison-summary">Collecting data...</span>
+        <button id="restart-btn">Restart with new seed</button>
+      </div>
+    </section>
+  </main>
+
+  <script src="controllers.js"></script>
+  <script src="simulation.js"></script>
+  <script src="render.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

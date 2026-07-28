@@ -1,0 +1,73 @@
+{
+  "run_id": "20260727_230751",
+  "lanes": [
+    {
+      "lane": 1,
+      "video": "cars_on_highway_1.mp4",
+      "frame_idx": 2830,
+      "time_sec": 56.6,
+      "car": 4,
+      "truck": 0,
+      "bus": 0,
+      "motorbike": 0,
+      "total_vehicles": 4,
+      "ambulance_flagged": 0,
+      "raw_frame": "20260727_230751_lane1_raw.jpg",
+      "annotated_frame": "20260727_230751_lane1_annotated.jpg"
+    },
+    {
+      "lane": 2,
+      "video": "cars_on_highway_2.mp4",
+      "frame_idx": 349,
+      "time_sec": 13.96,
+      "car": 14,
+      "truck": 5,
+      "bus": 2,
+      "motorbike": 0,
+      "total_vehicles": 21,
+      "ambulance_flagged": 0,
+      "raw_frame": "20260727_230751_lane2_raw.jpg",
+      "annotated_frame": "20260727_230751_lane2_annotated.jpg"
+    },
+    {
+      "lane": 3,
+      "video": "cars_on_highway_3.mp4",
+      "frame_idx": 418,
+      "time_sec": 13.97,
+      "car": 16,
+      "truck": 2,
+      "bus": 1,
+      "motorbike": 0,
+      "total_vehicles": 19,
+      "ambulance_flagged": 0,
+      "raw_frame": "20260727_230751_lane3_raw.jpg",
+      "annotated_frame": "20260727_230751_lane3_annotated.jpg"
+    },
+    {
+      "lane": 4,
+      "video": "cars_on_highway_5.mp4",
+      "frame_idx": 1541,
+      "time_sec": 51.37,
+      "car": 6,
+      "truck": 1,
+      "bus": 2,
+      "motorbike": 0,
+      "total_vehicles": 9,
+      "ambulance_flagged": 0,
+      "raw_frame": "20260727_230751_lane4_raw.jpg",
+      "annotated_frame": "20260727_230751_lane4_annotated.jpg"
+    }
+  ],
+  "axis_a_lanes": [
+    1,
+    2
+  ],
+  "axis_a_total": 25,
+  "axis_b_lanes": [
+    3,
+    4
+  ],
+  "axis_b_total": 28,
+  "difference": 3,
+  "grid_image": "20260727_230751_grid.jpg"
+}
