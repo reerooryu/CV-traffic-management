@@ -1,3 +1,6 @@
 yolo11x.pt
+yolo11n.pt
+yolov8x.pt
 *.pt
-DATA/INPUTS/
+DATA/
+webapp/

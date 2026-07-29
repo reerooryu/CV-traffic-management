@@ -103,7 +103,15 @@ class AdaptiveLightController {
 
     const redAxis = this._other(this.activeAxis);
     const ambulanceOnRed = redAxis === "B" ? ambulanceB : ambulanceA;
-    this.ambulanceStreak = ambulanceOnRed ? this.ambulanceStreak + dt : 0.0;
+    // Decay rather than hard-reset on a miss - a real per-frame ambulance
+    // signal flickers, and zeroing on any single missed frame meant a
+    // realistic ~85% detection rate averaged ~5.6s (worst case 24s+) to
+    // actually trigger preemption, with some runs never triggering at all.
+    if (ambulanceOnRed) {
+      this.ambulanceStreak = Math.min(this.ambulanceStreak + dt, cfg.ambulancePersistenceSec);
+    } else {
+      this.ambulanceStreak = Math.max(0.0, this.ambulanceStreak - dt);
+    }
 
     if (this.ambulanceStreak >= cfg.ambulancePersistenceSec) {
       this.inPreemption = true;

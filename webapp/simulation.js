@@ -39,30 +39,27 @@ class SimulationEngine {
       }
 
       const green = this.axisOf[lane] === activeAxis;
+      const stopLine = 1.0 - this.minGap;
 
-      // Each car has a fixed queue slot (stopPos) based on its position in
-      // line - slots are spaced by minGap so a car approaching its own slot
-      // can never physically overlap the car ahead of it, without needing
-      // any separate collision/blocking check between cars.
+      // Car-following: each car is capped by the position of the car directly
+      // ahead of it (minus minGap), not by a fixed slot computed purely from
+      // its static queue index. The old fixed-slot version meant only the
+      // very front car (i===0) ever moved - every other queued car sat
+      // frozen in place even during a long green phase, since its cap never
+      // updated as the car(s) ahead pulled away. That's what made a queue
+      // look completely stuck despite a green light, and it also wasted
+      // crossing capacity on frequent light switches (as with the
+      // demand-driven controller), since only one car per lane could ever
+      // benefit from any given green phase, however long it lasted.
+      let aheadDist = null;
       for (let i = 0; i < this.cars[lane].length; i++) {
         const car = this.cars[lane][i];
-        const stopPos = 1 - this.minGap * (i + 1);
-        const isFront = i === 0;
-        const canCross = isFront && green;
-
-        if (canCross) {
-          car.dist = Math.min(1.2, car.dist + dt * this.speed);
-          car.waiting = false;
-        } else {
-          // Move toward the slot but never past it - this is the fix for a
-          // real bug: without this clamp, a fast car mid-approach could
-          // overshoot straight through the stop line (and even fully exit)
-          // in a single large time step, skipping the "waiting" state
-          // entirely regardless of the light being red.
-          const target = Math.min(stopPos, car.dist + dt * this.speed);
-          car.waiting = target >= stopPos - 1e-3;
-          car.dist = target;
-        }
+        const followCap = aheadDist === null ? 1.2 : aheadDist - this.minGap;
+        const cap = green ? followCap : Math.min(followCap, stopLine);
+        const target = Math.max(0, Math.min(cap, car.dist + dt * this.speed));
+        car.waiting = target >= cap - 1e-3 && target < stopLine + 1e-3;
+        car.dist = target;
+        aheadDist = target;
       }
 
       for (const car of this.cars[lane]) {

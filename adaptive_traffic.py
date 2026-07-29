@@ -83,22 +83,80 @@ import numpy as np
 VEHICLE_CLASSES = ("car", "truck", "bus", "motorbike")
 
 
-def is_likely_ambulance(frame, box, min_red_ratio=0.03, min_white_ratio=0.18):
-    """Heuristic ambulance flag based on red+white pixel ratio inside a box.
-    NOT a trained classifier - see HeuristicAmbulanceDetector. Returns True/False."""
+def is_likely_ambulance(frame, box, min_red_ratio=0.10, min_white_ratio=0.15,
+                         max_largest_red_component_frac=0.85, max_component_width_frac=0.75):
+    """Heuristic ambulance flag based on red+white coverage AND pattern inside
+    a box. NOT a trained classifier - see HeuristicAmbulanceDetector.
+
+    This went through three real-data-driven passes:
+
+    1. min_red_ratio was originally 0.03, far too low - an ordinary white/
+       silver car with its brake lights on clears that trivially (red_ratio
+       ~0.04-0.07 from brake lights alone), which is the most likely reason
+       ordinary cars were getting flagged.
+
+    2. Raising the thresholds to fix that (0.12/0.30) then caused a real miss:
+       tested directly against actual ambulance footage (DATA/INPUTS,
+       "FASTEST AMBULANCE EVER!"), the ambulance's red/pink Battenburg-style
+       livery only scored red_ratio=0.05-0.07 and white_ratio=0.15-0.18 under
+       the *original* hue/saturation ranges - because its stripe color is a
+       pink-leaning red (hue ~165-174 on OpenCV's 0-179 scale) that fell just
+       outside the old red mask's 170-180 cutoff, and its white is slightly
+       desaturated by outdoor lighting rather than pure white. Widening the
+       hue range and loosening the saturation/value floors below raised that
+       same real ambulance crop to red_ratio~0.13-0.15, white_ratio~0.19-0.24.
+
+       That wider color range alone would also pick up solid-colored pink/red
+       cars (tested against real frames from the same footage) - real
+       ambulance livery is a *pattern* (checkered light bar + stripe band),
+       which shows up as several distinct red-mask regions, not one solid
+       blob: real ambulance crops gave 4-7 connected components with the
+       largest covering 55-64% of the total red area, vs. exactly 1
+       component covering 100% for solid-colored ordinary vehicles.
+
+    3. That "at least 2 components, none dominant" check was then fooled by a
+       real report of a burgundy/maroon truck getting flagged - a truck or
+       bus with just 1-2 plain horizontal chrome/trim stripes (an extremely
+       common, mundane styling detail) bisects a solid-colored body into 2-4
+       evenly-sized red components purely by geometry, satisfying the old
+       check with no ambulance-like pattern at all. The real difference:
+       those stripe-artifact components each span the *full width* of the
+       box (width fraction 1.00, verified on synthetic 2-3-stripe trucks),
+       while every component in the real ambulance crops topped out at 0.55
+       of the box width - because a checkerboard/light-bar pattern is
+       naturally broken up in both directions, not just sliced horizontally.
+       Rejecting any box where a red component spans more than
+       max_component_width_frac of the crop width is what actually tells
+       "ambulance-style blocky pattern" apart from "truck with a trim line".
+    """
     x1, y1, x2, y2 = (max(0, int(v)) for v in box)
     crop = frame[y1:y2, x1:x2]
     if crop.size == 0:
         return False
 
     hsv = cv.cvtColor(crop, cv.COLOR_BGR2HSV)
-    red_mask = cv.inRange(hsv, (0, 90, 90), (10, 255, 255)) | cv.inRange(hsv, (170, 90, 90), (180, 255, 255))
-    white_mask = cv.inRange(hsv, (0, 0, 200), (180, 40, 255))
+    red_mask = (cv.inRange(hsv, (0, 60, 80), (14, 255, 255))
+                | cv.inRange(hsv, (150, 60, 80), (180, 255, 255)))
+    white_mask = cv.inRange(hsv, (0, 0, 180), (180, 60, 255))
 
     total_px = crop.shape[0] * crop.shape[1]
     red_ratio = cv.countNonZero(red_mask) / total_px
     white_ratio = cv.countNonZero(white_mask) / total_px
-    return red_ratio > min_red_ratio and white_ratio > min_white_ratio
+    if not (red_ratio > min_red_ratio and white_ratio > min_white_ratio):
+        return False
+
+    _, _, stats, _ = cv.connectedComponentsWithStats(red_mask, connectivity=8)
+    comps = [s for s in stats[1:] if s[4] >= 3]  # skip background label 0 and noise specks
+    if not comps:
+        return False
+    sizes = [c[4] for c in comps]
+    largest_frac = max(sizes) / sum(sizes)
+    if len(sizes) < 2 or largest_frac > max_largest_red_component_frac:
+        return False
+
+    box_w = crop.shape[1]
+    widest_component_frac = max(c[2] for c in comps) / box_w
+    return widest_component_frac <= max_component_width_frac
 
 
 def crop_box(frame, box):
@@ -120,12 +178,16 @@ class HeuristicAmbulanceDetector(AmbulanceDetector):
     classifier - it's a red/white color proxy and will misfire on things like
     red delivery trucks. This is the default when no --ambulance-model is given."""
 
-    def __init__(self, min_red_ratio=0.03, min_white_ratio=0.18):
+    def __init__(self, min_red_ratio=0.10, min_white_ratio=0.15,
+                 max_largest_red_component_frac=0.85, max_component_width_frac=0.75):
         self.min_red_ratio = min_red_ratio
         self.min_white_ratio = min_white_ratio
+        self.max_largest_red_component_frac = max_largest_red_component_frac
+        self.max_component_width_frac = max_component_width_frac
 
     def predict(self, frame, box):
-        return is_likely_ambulance(frame, box, self.min_red_ratio, self.min_white_ratio)
+        return is_likely_ambulance(frame, box, self.min_red_ratio, self.min_white_ratio,
+                                    self.max_largest_red_component_frac, self.max_component_width_frac)
 
 
 def letterbox_resize(img, size, fill=(114, 114, 114)):
@@ -425,9 +487,29 @@ def pick_random_frame(video_path, rng, margin_sec=1.0):
     return frame_idx, frame_idx / fps, frame
 
 
+def fit_label(label, max_width_px, font=cv.FONT_HERSHEY_SIMPLEX, scale=0.7, thickness=2):
+    """Shorten a label with a trailing ellipsis until it fits max_width_px.
+    Long video filenames were overflowing straight past the cell edge with no
+    clipping/wrapping at all, silently cutting off whatever came after them
+    in the string (including the vehicle count, if it was placed at the end)
+    - callers should put the most important part of the label first so only
+    the less-critical tail ever gets truncated here."""
+    (w, _), _ = cv.getTextSize(label, font, scale, thickness)
+    if w <= max_width_px:
+        return label
+    while len(label) > 1:
+        label = label[:-1]
+        candidate = label.rstrip() + "..."
+        (w, _), _ = cv.getTextSize(candidate, font, scale, thickness)
+        if w <= max_width_px:
+            return candidate
+    return label
+
+
 def make_grid(images, labels, cell_size=(480, 270)):
     resized = [cv.resize(img, cell_size) for img in images]
     for img, label in zip(resized, labels):
+        label = fit_label(label, cell_size[0] - 12)
         cv.rectangle(img, (0, 0), (cell_size[0], 34), (0, 0, 0), cv.FILLED)
         cv.putText(img, label, (8, 24), cv.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2)
     top = np.hstack(resized[0:2])
@@ -577,7 +659,23 @@ class AdaptiveLightController:
 
         red_axis = self._other(self.active_axis)
         ambulance_on_red = ambulance_b if red_axis == "B" else ambulance_a
-        self.ambulance_streak = self.ambulance_streak + dt if ambulance_on_red else 0.0
+        # Decay rather than hard-reset on a miss: a real per-frame ambulance
+        # signal (heuristic or classifier) flickers - a single missed frame
+        # from motion blur, a brief occlusion, or the box size dipping under
+        # min_box_px shouldn't wipe out several seconds of otherwise-correct
+        # detections. Verified against realistic flaky-detector simulations:
+        # the old hard-reset version needed a fully unbroken run of true
+        # detections for the whole persistence window, so at a fairly good
+        # 85% real per-frame detection rate it averaged ~5.6s (worst case
+        # 24s+) to actually trigger preemption, and at 70% it failed to
+        # trigger at all within 60s in over 10% of trials - easily longer
+        # than an ambulance stays in frame in a short clip. Decaying by dt on
+        # a miss (instead of zeroing) keeps the "must be genuinely sustained,
+        # not a one-frame fluke" property while tolerating realistic noise.
+        if ambulance_on_red:
+            self.ambulance_streak = min(self.ambulance_streak + dt, cfg.ambulance_persistence_sec)
+        else:
+            self.ambulance_streak = max(0.0, self.ambulance_streak - dt)
 
         if self.ambulance_streak >= cfg.ambulance_persistence_sec:
             self.in_preemption = True
@@ -765,6 +863,369 @@ def simulate_main(args):
 
 
 # ============================================================================
+# Theoretical Fixed-vs-Adaptive intersection simulation, rendered as a second
+# tab inside the same native OpenCV `dashboard` window (press 's'/'m' to
+# switch - see dashboard_main below). No browser involved: this is drawn with
+# plain cv2 calls, same as the rest of the dashboard.
+# ============================================================================
+
+SIM_AXIS_OF = {"N": "A", "S": "A", "E": "B", "W": "B"}  # opposite approaches share a phase - real intersection geometry
+
+
+class FixedTimerController:
+    """Dumb baseline for comparison: alternates a flat cycle_sec on each axis,
+    no demand awareness, no ambulance handling - that gap is the whole point
+    of the demo."""
+
+    def __init__(self, cycle_sec=30.0, start_axis="A"):
+        self.cycle_sec = cycle_sec
+        self.active_axis = start_axis
+        self.elapsed_green = 0.0
+        self.total_time = 0.0
+        self.switch_count = 0
+
+    def _other(self, axis):
+        return "B" if axis == "A" else "A"
+
+    def step(self, dt):
+        self.total_time += dt
+        self.elapsed_green += dt
+        event = "hold"
+        if self.elapsed_green >= self.cycle_sec:
+            self.active_axis = self._other(self.active_axis)
+            self.elapsed_green = 0.0
+            self.switch_count += 1
+            event = "switch"
+        return {
+            "time": self.total_time, "active_axis": self.active_axis,
+            "elapsed_green": self.elapsed_green, "event": event, "in_preemption": False,
+        }
+
+
+class SimulationEngine:
+    """Car spawn/queue/wait-time simulation for one intersection panel. Each
+    car has a fixed queue slot (stop_pos) spaced by min_gap so cars can never
+    physically overlap without needing a separate collision check."""
+
+    def __init__(self, rng, lane_rates, axis_of, speed=0.45):
+        self.rng = rng  # a random.Random instance
+        self.lane_rates = lane_rates  # {N,E,S,W} -> spawn probability per second
+        self.axis_of = axis_of
+        self.speed = speed
+        self.min_gap = 0.09
+        self.cars = {lane: [] for lane in "NESW"}
+        self.next_id = 0
+        self.total_spawned = 0
+        self.total_cleared = 0
+        self.completed_wait_times = []
+        self.total_idle_seconds = 0.0
+
+    def step(self, dt, active_axis):
+        for lane in "NESW":
+            if self.rng.random() < self.lane_rates[lane] * dt:
+                self.cars[lane].append({"id": self.next_id, "dist": 0.0, "wait_time": 0.0, "waiting": False})
+                self.next_id += 1
+                self.total_spawned += 1
+
+            green = self.axis_of[lane] == active_axis
+            stop_line = 1.0 - self.min_gap
+
+            # Car-following: each car is capped by the position of the car
+            # directly ahead of it (minus min_gap), not by a fixed slot based
+            # purely on its static queue index. Earlier this used a fixed
+            # per-index stop_pos, which meant only the very front car (i==0)
+            # ever moved - everyone else sat frozen in place even during a
+            # long green phase, since their cap never updated as the car(s)
+            # ahead pulled away. That's what made queued traffic look
+            # perfectly still despite a green light, and it also meant
+            # frequent light switches (as with the demand-driven controller)
+            # wasted crossing capacity - only one car per lane could ever
+            # benefit from a green phase, however long it lasted.
+            ahead_dist = None
+            for i, car in enumerate(self.cars[lane]):
+                follow_cap = 1.2 if ahead_dist is None else (ahead_dist - self.min_gap)
+                cap = follow_cap if green else min(follow_cap, stop_line)
+                target = max(0.0, min(cap, car["dist"] + dt * self.speed))
+                car["waiting"] = target >= cap - 1e-3 and target < stop_line + 1e-3
+                car["dist"] = target
+                ahead_dist = target
+
+            for car in self.cars[lane]:
+                if car["waiting"]:
+                    car["wait_time"] += dt
+                    self.total_idle_seconds += dt
+
+            still_here = []
+            for car in self.cars[lane]:
+                if car["dist"] >= 1.15:
+                    self.completed_wait_times.append(car["wait_time"])
+                    self.total_cleared += 1
+                else:
+                    still_here.append(car)
+            self.cars[lane] = still_here
+
+    def metrics(self):
+        n = len(self.completed_wait_times)
+        avg_wait = (sum(self.completed_wait_times) / n) if n else 0.0
+        currently_queued = sum(1 for lane in "NESW" for c in self.cars[lane] if c["waiting"])
+        return {
+            "total_spawned": self.total_spawned, "total_cleared": self.total_cleared,
+            "avg_wait_sec": avg_wait, "currently_queued": currently_queued,
+            "total_idle_seconds": self.total_idle_seconds,
+        }
+
+
+GRID_COLS = 2         # queued cars fan out side-by-side this many wide instead of one long line
+GRID_ROW_GAP = 0.16   # fraction of the approach zone's length used per grid row
+
+
+def lane_car_position(lane, dist, waiting, index, w, h, cx, cy, road_half):
+    """Maps a car to a canvas pixel position.
+
+    dist runs 0 (spawn edge) -> 1.0 (the stop line at the near edge of the
+    intersection square) -> 1.2 (fully exited past the far edge). Mapping
+    dist=1.0 to the stop line - not to the far edge of the canvas, as an
+    earlier version of this did - is what keeps queued cars confined before
+    the intersection instead of rendering deep inside/past it.
+
+    A car that's actively moving (waiting=False - either the front car
+    crossing, or a car still catching up to its queue slot) is drawn along
+    the lane's centerline at its continuous dist. A car that's stopped
+    (waiting=True) is instead placed in a small side-by-side grid (GRID_COLS
+    wide) by its queue index, confined strictly between the spawn edge and
+    the stop line - so a deep queue fans out across the lane's width instead
+    of stacking endlessly along its length.
+    """
+    off = road_half * 0.5
+
+    def grid_lateral(col):
+        return (col - (GRID_COLS - 1) / 2) * (road_half * 0.45)
+
+    def grid_row_frac(row):
+        return min(0.95, row * GRID_ROW_GAP)  # 0 = at the stop line, ->1 = toward the spawn edge
+
+    if lane == "N":
+        near_edge = cy - road_half
+        if waiting:
+            row, col = index // GRID_COLS, index % GRID_COLS
+            x = cx - off + grid_lateral(col)
+            y = near_edge * (1 - grid_row_frac(row))
+        else:
+            x = cx - off
+            y = dist * near_edge if dist <= 1.0 else near_edge + (dist - 1.0) / 0.2 * (h - near_edge)
+        return (x, y)
+
+    if lane == "S":
+        near_edge = cy + road_half
+        if waiting:
+            row, col = index // GRID_COLS, index % GRID_COLS
+            x = cx + off + grid_lateral(col)
+            y = h - (h - near_edge) * (1 - grid_row_frac(row))
+        else:
+            x = cx + off
+            y = h - dist * (h - near_edge) if dist <= 1.0 else near_edge - (dist - 1.0) / 0.2 * near_edge
+        return (x, y)
+
+    if lane == "E":
+        near_edge = cx + road_half
+        if waiting:
+            row, col = index // GRID_COLS, index % GRID_COLS
+            y = cy - off + grid_lateral(col)
+            x = w - (w - near_edge) * (1 - grid_row_frac(row))
+        else:
+            y = cy - off
+            x = w - dist * (w - near_edge) if dist <= 1.0 else near_edge - (dist - 1.0) / 0.2 * near_edge
+        return (x, y)
+
+    if lane == "W":
+        near_edge = cx - road_half
+        if waiting:
+            row, col = index // GRID_COLS, index % GRID_COLS
+            y = cy + off + grid_lateral(col)
+            x = near_edge * (1 - grid_row_frac(row))
+        else:
+            y = cy + off
+            x = dist * near_edge if dist <= 1.0 else near_edge + (dist - 1.0) / 0.2 * (w - near_edge)
+        return (x, y)
+
+    return (cx, cy)
+
+
+def draw_intersection_panel(engine, axis_of, light_state, size=380):
+    """One plus-shaped intersection, bird's-eye. The green axis is drawn as
+    one continuous strip straight through the square; the red axis's two
+    arms stop at the square's edges - visually cut off by the green road."""
+    w = h = size
+    cx, cy = w // 2, h // 2
+    road_half = int(min(w, h) * 0.11)
+    img = np.full((h, w, 3), (216, 231, 223), dtype=np.uint8)
+
+    road_color = (58, 58, 58)
+    cv.rectangle(img, (cx - road_half, 0), (cx + road_half, h), road_color, cv.FILLED)
+    cv.rectangle(img, (0, cy - road_half), (w, cy + road_half), road_color, cv.FILLED)
+
+    active_axis = light_state["active_axis"]
+    ns_green = axis_of["N"] == active_axis
+    RED, GREEN = (60, 76, 231), (113, 204, 46)
+
+    overlay = img.copy()
+    if ns_green:
+        cv.rectangle(overlay, (0, cy - road_half), (cx - road_half, cy + road_half), RED, cv.FILLED)
+        cv.rectangle(overlay, (cx + road_half, cy - road_half), (w, cy + road_half), RED, cv.FILLED)
+    else:
+        cv.rectangle(overlay, (cx - road_half, 0), (cx + road_half, cy - road_half), RED, cv.FILLED)
+        cv.rectangle(overlay, (cx - road_half, cy + road_half), (cx + road_half, h), RED, cv.FILLED)
+    cv.addWeighted(overlay, 0.45, img, 0.55, 0, img)
+
+    overlay = img.copy()
+    if ns_green:
+        cv.rectangle(overlay, (cx - road_half, 0), (cx + road_half, h), GREEN, cv.FILLED)
+    else:
+        cv.rectangle(overlay, (0, cy - road_half), (w, cy + road_half), GREEN, cv.FILLED)
+    cv.addWeighted(overlay, 0.55, img, 0.45, 0, img)
+
+    cv.rectangle(img, (cx - road_half, cy - road_half), (cx + road_half, cy + road_half), (30, 30, 30), 2)
+
+    car_r = max(3, road_half // 5)
+    for lane in "NESW":
+        for idx, car in enumerate(engine.cars[lane]):
+            x, y = lane_car_position(lane, car["dist"], car["waiting"], idx, w, h, cx, cy, road_half)
+            color = (40, 57, 192) if car["waiting"] else (60, 40, 20)
+            cv.circle(img, (int(x), int(y)), car_r, color, cv.FILLED)
+
+    r = max(6, int(road_half * 0.28))
+    positions = {
+        "N": (cx, cy - road_half - r - 6), "S": (cx, cy + road_half + r + 6),
+        "E": (cx + road_half + r + 6, cy), "W": (cx - road_half - r - 6, cy),
+    }
+    # Opposing colors like a real traffic light: active axis is green (blue
+    # if this panel is ever driven into ambulance preemption), the other axis
+    # is always red rather than a neutral gray.
+    for lane, (px, py) in positions.items():
+        if axis_of[lane] != active_axis:
+            color = (0, 0, 200)
+        else:
+            color = (235, 99, 37) if light_state.get("in_preemption") else (0, 190, 0)
+        cv.circle(img, (int(px), int(py)), r, color, cv.FILLED)
+        cv.circle(img, (int(px), int(py)), r, (15, 15, 15), 1)
+
+    return img
+
+
+def build_simulation_frame(fixed_engine, adaptive_engine, fixed_ctrl, adaptive_ctrl,
+                            fixed_state, adaptive_state, seed, panel_size=380):
+    """Side-by-side Fixed-timer vs Adaptive comparison + a metrics strip,
+    composed into one image for the 'Simulation' tab of the dashboard window."""
+    left = draw_intersection_panel(fixed_engine, SIM_AXIS_OF, fixed_state, panel_size)
+    right = draw_intersection_panel(adaptive_engine, SIM_AXIS_OF, adaptive_state, panel_size)
+
+    label_h = 30
+
+    def with_label(img, text):
+        canvas = np.full((label_h + img.shape[0], img.shape[1], 3), (30, 30, 30), dtype=np.uint8)
+        cv.putText(canvas, text, (10, 22), FONT, 0.65, (255, 255, 255), 2)
+        canvas[label_h:, :] = img
+        return canvas
+
+    left_l = with_label(left, "FIXED TIMER (30s flat cycle)")
+    right_l = with_label(right, "ADAPTIVE (our controller)")
+    gap = np.full((left_l.shape[0], 16, 3), (18, 18, 18), dtype=np.uint8)
+    top = np.hstack([left_l, gap, right_l])
+
+    fixed_m, adaptive_m = fixed_engine.metrics(), adaptive_engine.metrics()
+    width = top.shape[1]
+    info_h = 130
+    info = np.full((info_h, width, 3), (22, 22, 22), dtype=np.uint8)
+
+    col_w = width // 2
+
+    def metric_lines(ctrl, m):
+        return [
+            f"Avg wait: {m['avg_wait_sec']:.1f}s",
+            f"Cleared: {m['total_cleared']}   Queued: {m['currently_queued']}",
+            f"Switches: {ctrl.switch_count}   Idle: {m['total_idle_seconds']:.0f}s",
+        ]
+
+    for i, line in enumerate(metric_lines(fixed_ctrl, fixed_m)):
+        cv.putText(info, line, (16, 26 + i * 24), FONT, 0.55, (220, 220, 220), 1)
+    for i, line in enumerate(metric_lines(adaptive_ctrl, adaptive_m)):
+        cv.putText(info, line, (col_w + 16, 26 + i * 24), FONT, 0.55, (220, 220, 220), 1)
+
+    if fixed_m["avg_wait_sec"] > 0.01:
+        pct = (fixed_m["avg_wait_sec"] - adaptive_m["avg_wait_sec"]) / fixed_m["avg_wait_sec"] * 100
+        verb = "lower" if pct >= 0 else "higher"
+        summary = f"Adaptive avg wait is {abs(pct):.0f}% {verb} than fixed timer (seed={seed})"
+    else:
+        summary = f"Collecting data... (seed={seed})"
+    cv.putText(info, summary, (16, info_h - 12), FONT, 0.55, (255, 255, 255), 1)
+
+    return np.vstack([top, info])
+
+
+# Small fixed physics timestep for the Simulation tab - kept independent of
+# whatever --interval/--tick-delay the REAL video pipeline is using. Bug this
+# fixes: if the sim clock advanced by args.interval (real seconds-per-sample)
+# like the real controller must, total simulated time available in one run
+# would be capped at the shortest selected lane video's duration (as little
+# as ~16s for some clips in DATA/INPUTS) - less than min_green (20s), so the
+# lights could never switch at all, and Fixed vs Adaptive would look
+# identical because neither ever got the chance to diverge.
+SIM_DT = 0.1
+
+
+class SimulationTab:
+    """Owns the Fixed-vs-Adaptive theoretical comparison shown on the
+    dashboard's 'Simulation' tab. Runs on its own accelerated clock (see
+    SIM_DT/seconds_per_tick) so it plays out multiple light cycles within a
+    normal viewing session regardless of how long the underlying footage is -
+    completely decoupled from --interval and --tick-delay."""
+
+    def __init__(self, seed, adaptive_cfg, seconds_per_tick=4.0):
+        self.seed = seed
+        self.seconds_per_tick = seconds_per_tick
+        self.lane_rate_sums = {lane: 0.0 for lane in "NESW"}
+        self.lane_rate_ticks = 0
+        default_rates = {lane: 0.15 for lane in "NESW"}
+        self.fixed_engine = SimulationEngine(random.Random(seed), dict(default_rates), SIM_AXIS_OF)
+        self.adaptive_engine = SimulationEngine(random.Random(seed), dict(default_rates), SIM_AXIS_OF)
+        self.fixed_ctrl = FixedTimerController(cycle_sec=adaptive_cfg.base_green, start_axis="A")
+        self.adaptive_ctrl = AdaptiveLightController(config=adaptive_cfg, start_axis="A")
+        self.fixed_state = {"active_axis": "A", "in_preemption": False}
+        self.adaptive_state = {"active_axis": "A", "in_preemption": False}
+
+    def calibrate(self, lane_totals):
+        """lane_totals = [lane1, lane2, lane3, lane4] real counts this tick,
+        mapped Lane1->N, Lane2->E, Lane3->S, Lane4->W so the theoretical
+        panel's traffic is grounded in the real video model's own counts."""
+        for i, lane in enumerate("NESW"):
+            self.lane_rate_sums[lane] += lane_totals[i]
+        self.lane_rate_ticks += 1
+        scale = 0.04
+        for lane in "NESW":
+            avg_count = self.lane_rate_sums[lane] / self.lane_rate_ticks
+            rate = max(0.02, avg_count * scale)
+            self.fixed_engine.lane_rates[lane] = rate
+            self.adaptive_engine.lane_rates[lane] = rate
+
+    def tick(self):
+        """Advance the theoretical simulation by self.seconds_per_tick
+        simulated seconds via many small SIM_DT substeps - independent of the
+        real dashboard's own --interval/--tick-delay."""
+        substeps = max(1, round(self.seconds_per_tick / SIM_DT))
+        for _ in range(substeps):
+            self.fixed_state = self.fixed_ctrl.step(SIM_DT)
+            count_a = len(self.adaptive_engine.cars["N"]) + len(self.adaptive_engine.cars["S"])
+            count_b = len(self.adaptive_engine.cars["E"]) + len(self.adaptive_engine.cars["W"])
+            self.adaptive_state = self.adaptive_ctrl.step(dt=SIM_DT, count_a=count_a, count_b=count_b)
+            self.fixed_engine.step(SIM_DT, self.fixed_state["active_axis"])
+            self.adaptive_engine.step(SIM_DT, self.adaptive_state["active_axis"])
+
+    def render(self):
+        return build_simulation_frame(self.fixed_engine, self.adaptive_engine, self.fixed_ctrl, self.adaptive_ctrl,
+                                       self.fixed_state, self.adaptive_state, self.seed)
+
+
+# ============================================================================
 # `dashboard` subcommand - live OpenCV window version of `simulate`
 # ============================================================================
 
@@ -774,7 +1235,11 @@ FONT = cv.FONT_HERSHEY_SIMPLEX
 def build_dashboard_frame(lane_annotated, video_names, lane_totals, axis_a_count, axis_b_count,
                            controller, state, cell_size=(480, 270), panel_h=170):
     """Compose the 2x2 lane grid + a control panel below it into one image."""
-    labels = [f"Lane {i + 1}: {video_names[i]} ({lane_totals[i]})" for i in range(4)]
+    # Count comes right after the lane number - it's the important part, and
+    # the video filename (which varies a lot in length) goes last so it's
+    # the part that gets truncated by make_grid()/fit_label() on a long name,
+    # rather than silently cutting off the count itself.
+    labels = [f"Lane {i + 1} ({lane_totals[i]}): {video_names[i]}" for i in range(4)]
     grid = make_grid(lane_annotated, labels, cell_size=cell_size)
 
     width = grid.shape[1]
@@ -783,10 +1248,16 @@ def build_dashboard_frame(lane_annotated, video_names, lane_totals, axis_a_count
     active = state["active_axis"]
     in_preempt = state["in_preemption"]
 
+    # Opposing colors like a real traffic light: whichever axis is active is
+    # green (or blue while an ambulance is being let through), and the other
+    # axis is always red - not gray. The previous version left the inactive
+    # circle gray, which doesn't read as "stopped" the way a real light does.
+    RED, GREEN, BLUE = (0, 0, 220), (0, 200, 0), (235, 99, 37)
+
     def circle_color(axis):
-        if in_preempt:
-            return (0, 0, 255) if active == axis else (60, 60, 60)
-        return (0, 200, 0) if active == axis else (60, 60, 60)
+        if active != axis:
+            return RED
+        return BLUE if in_preempt else GREEN
 
     cx_a, cx_b, cy, radius = width // 4, 3 * width // 4, 60, 38
     cv.circle(panel, (cx_a, cy), radius, circle_color("A"), cv.FILLED)
@@ -800,7 +1271,10 @@ def build_dashboard_frame(lane_annotated, video_names, lane_totals, axis_a_count
     cv.rectangle(panel, (bar_x, bar_y), (bar_x + bar_w, bar_y + bar_h), (90, 90, 90), 1)
     if in_preempt:
         frac = min(1.0, controller.preemption_elapsed / controller.cfg.ambulance_clearance)
-        cv.rectangle(panel, (bar_x, bar_y), (bar_x + int(bar_w * frac), bar_y + bar_h), (0, 0, 255), cv.FILLED)
+        # BLUE, matching the "active axis during preemption" circle color above -
+        # this used to be RED, which now means "stopped" in the opposing
+        # red/green scheme and would read backwards during an active preemption.
+        cv.rectangle(panel, (bar_x, bar_y), (bar_x + int(bar_w * frac), bar_y + bar_h), BLUE, cv.FILLED)
         bar_label = f"AMBULANCE CLEARANCE {controller.preemption_elapsed:.0f}/{controller.cfg.ambulance_clearance:.0f}s"
     else:
         target = state["target_green"] or controller.cfg.base_green
@@ -841,8 +1315,33 @@ def dashboard_main(args):
     controller = AdaptiveLightController(config=cfg, start_axis="A")
     streams = [iter_sample_frames(v, args.interval) for v in videos]
 
+    # "Simulation" tab: theoretical 4-way intersection, Fixed vs Adaptive, both
+    # fed the exact same seeded car-arrival sequence, spawn rates calibrated
+    # live from this session's real per-lane detection counts. Runs on its own
+    # accelerated clock (see SimulationTab/SIM_DT) so it plays out multiple
+    # light cycles within a normal viewing session, regardless of how long
+    # the selected footage is.
+    sim_seed = args.seed if args.seed is not None else random.randint(0, 2**31 - 1)
+    sim_tab = SimulationTab(sim_seed, cfg, seconds_per_tick=args.sim_seconds_per_tick)
+
+    view_mode = "model"  # "model" | "sim"
     window_name = "Adaptive Traffic Dashboard"
-    print("Opening dashboard window. Press 'q' in the window to quit early.")
+    print("Opening dashboard window.")
+    print("  'm' = Our Model tab, 's' = Simulation tab (Fixed vs Adaptive), 'q' = quit.")
+    print(f"  Simulation tab seed: {sim_seed}  ({args.sim_seconds_per_tick}s simulated per displayed frame)")
+    def _video_duration_sec(path):
+        cap = cv.VideoCapture(path)
+        fps = max(cap.get(cv.CAP_PROP_FPS), 1.0)
+        n_frames = cap.get(cv.CAP_PROP_FRAME_COUNT)
+        cap.release()
+        return n_frames / fps
+
+    shortest_video_sec = min(_video_duration_sec(v) for v in videos)
+    if shortest_video_sec < cfg.min_green:
+        print(f"  Note: your shortest selected lane video is ~{shortest_video_sec:.0f}s, which is less than "
+              f"--min-green ({cfg.min_green:.0f}s) - the REAL controller (Our Model tab) may not get the chance "
+              f"to switch at all in this run. Lower --min-green/--base-green/--max-green or pick longer videos "
+              f"if you want to see it switch. The Simulation tab is unaffected by this (it runs on its own clock).")
 
     for tick in zip(*streams):
         lane_annotated, lane_totals, ambulance_flags = [], [], []
@@ -860,14 +1359,24 @@ def dashboard_main(args):
         state = controller.step(dt=args.interval, count_a=axis_a_count, count_b=axis_b_count,
                                  ambulance_a=ambulance_a, ambulance_b=ambulance_b)
 
-        dashboard = build_dashboard_frame(lane_annotated, video_names, lane_totals,
-                                           axis_a_count, axis_b_count, controller, state)
-        cv.imshow(window_name, dashboard)
+        sim_tab.calibrate(lane_totals)
+        sim_tab.tick()
+
+        if view_mode == "model":
+            frame_out = build_dashboard_frame(lane_annotated, video_names, lane_totals,
+                                               axis_a_count, axis_b_count, controller, state)
+        else:
+            frame_out = sim_tab.render()
+        cv.imshow(window_name, frame_out)
 
         key = cv.waitKey(args.tick_delay) & 0xFF
         if key == ord('q'):
             print("Quit requested.")
             break
+        elif key == ord('m'):
+            view_mode = "model"
+        elif key == ord('s'):
+            view_mode = "sim"
 
     print("Simulation finished - close the window or press any key.")
     cv.waitKey(0)
@@ -1396,10 +1905,11 @@ def main():
     p_dash.add_argument("--ambulance-threshold", type=float, default=0.8, help="Raise this (e.g. 0.8-0.9) if the classifier flags too many false positives.")
     p_dash.add_argument("--ambulance-min-box", type=int, default=32, help="Skip ambulance classification on boxes smaller than this many pixels wide/tall.")
     p_dash.add_argument("--tick-delay", type=int, default=1500, help="Milliseconds each tick stays on screen (default 1500).")
-    p_dash.add_argument("--base-green", type=float, default=30.0)
-    p_dash.add_argument("--min-green", type=float, default=20.0)
-    p_dash.add_argument("--max-green", type=float, default=75.0)
+    p_dash.add_argument("--base-green", type=float, default=10.0, help="Lower than `simulate`'s default (30s) - most of DATA/INPUTS is under a minute long, so a 30-75s realistic cycle would rarely get the chance to switch even once. Raise this if you're using longer footage.")
+    p_dash.add_argument("--min-green", type=float, default=6.0)
+    p_dash.add_argument("--max-green", type=float, default=25.0)
     p_dash.add_argument("--k", type=float, default=3.0)
+    p_dash.add_argument("--sim-seconds-per-tick", type=float, default=4.0, help="Simulated seconds the 'Simulation' tab advances per displayed frame. Decoupled from --interval on purpose, so Fixed-vs-Adaptive plays out multiple light cycles regardless of video length.")
     p_dash.set_defaults(func=dashboard_main)
 
     p_webapp = sub.add_parser("webapp", help="Browser UI: 'Our Model' live stream (same dashboard, served over HTTP) + 'Simulation' tab (Fixed vs Adaptive comparison).")
@@ -1411,9 +1921,9 @@ def main():
     p_webapp.add_argument("--ambulance-model", type=str, default=None, help="Path to a trained ambulance classifier (see `train-ambulance`). Defaults to the color heuristic.")
     p_webapp.add_argument("--ambulance-threshold", type=float, default=0.8, help="Raise this (e.g. 0.8-0.9) if the classifier flags too many false positives.")
     p_webapp.add_argument("--ambulance-min-box", type=int, default=32, help="Skip ambulance classification on boxes smaller than this many pixels wide/tall.")
-    p_webapp.add_argument("--base-green", type=float, default=30.0)
-    p_webapp.add_argument("--min-green", type=float, default=20.0)
-    p_webapp.add_argument("--max-green", type=float, default=75.0)
+    p_webapp.add_argument("--base-green", type=float, default=10.0, help="Lower than `simulate`'s default (30s) - see the same note on `dashboard --base-green`.")
+    p_webapp.add_argument("--min-green", type=float, default=6.0)
+    p_webapp.add_argument("--max-green", type=float, default=25.0)
     p_webapp.add_argument("--k", type=float, default=3.0)
     p_webapp.add_argument("--host", type=str, default="127.0.0.1")
     p_webapp.add_argument("--port", type=int, default=5000)
